@@ -107,13 +107,18 @@ class _LockScreenState extends State<LockScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Enter your PIN to continue',
+                      appSettings.hasPin
+                          ? 'Enter your PIN to continue'
+                          : 'Unlock to continue',
                       style: TextStyle(color: scheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 24),
                     if (appSettings.biometricsEnabled) ...[
                       FilledButton.tonalIcon(
-                        onPressed: _tryBiometrics,
+                        onPressed: () {
+                          setState(() => _bioTried = false);
+                          _tryBiometrics();
+                        },
                         icon: const Icon(Icons.fingerprint),
                         label: const Text('Unlock with biometrics'),
                       ),
@@ -125,6 +130,9 @@ class _LockScreenState extends State<LockScreen> {
                         keyboardType: TextInputType.number,
                         obscureText: true,
                         maxLength: _pinLength,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 22, letterSpacing: 8),
                         decoration: InputDecoration(
@@ -157,9 +165,9 @@ class _LockScreenState extends State<LockScreen> {
                           child: const Text('Unlock'),
                         ),
                       ),
-                    ] else if (!appSettings.biometricsEnabled) ...[
+                    ] else ...[
                       Text(
-                        'You have not set up a PIN. Reset the app lock in Settings.',
+                        'No PIN is configured. Reinstall or clear app data if you are stuck.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: scheme.error),
                       ),

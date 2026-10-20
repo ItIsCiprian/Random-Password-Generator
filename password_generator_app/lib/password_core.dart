@@ -75,13 +75,19 @@ double characterEntropyBits({required int length, required int poolSize}) {
   return length * _log2(poolSize.toDouble());
 }
 
-/// Entropy of a passphrase made of [wordCount] words with optional appended
-/// number.
+/// Entropy of a passphrase made of [wordCount] unique words with optional
+/// appended number. Capitalization is deterministic (Title Case), so it does
+/// not add entropy.
 double passphraseEntropyBits({
   required int wordCount,
   required bool includeNumber,
 }) {
-  double bits = wordCount * _log2(kPassphraseWords.length.toDouble());
+  final n = kPassphraseWords.length;
+  // Unique draws without replacement: log2(P(n, k)).
+  double bits = 0;
+  for (var i = 0; i < wordCount; i++) {
+    bits += _log2((n - i).toDouble());
+  }
   if (includeNumber) bits += _log2(10);
   return bits;
 }
@@ -160,19 +166,85 @@ String generateCharacters({
   return password.join();
 }
 
-/// Generate a word-based passphrase of [wordCount] words joined by
-/// [separator], optionally ending with a random digit.
+/// Generate a word-based passphrase of [wordCount] unique words joined by
+/// [separator], optionally Title-Casing each word and/or ending with a digit.
 String generatePassphrase({
   required int wordCount,
   required String separator,
   required bool includeNumber,
+  bool capitalizeWords = false,
 }) {
   final random = Random.secure();
-  final words = List.generate(
-    wordCount,
-    (_) => kPassphraseWords[random.nextInt(kPassphraseWords.length)],
-  );
+  final pool = List<String>.from(kPassphraseWords);
+  final count = wordCount.clamp(1, pool.length);
+  final words = <String>[];
+  for (var i = 0; i < count; i++) {
+    final index = random.nextInt(pool.length);
+    var word = pool.removeAt(index);
+    if (capitalizeWords && word.isNotEmpty) {
+      word = '${word[0].toUpperCase()}${word.substring(1)}';
+    }
+    words.add(word);
+  }
   var phrase = words.join(separator);
   if (includeNumber) phrase += kDigitChars[random.nextInt(kDigitChars.length)];
   return phrase;
+}
+
+/// Named option presets for common use cases.
+enum PasswordPreset { strong, wifi, memorable }
+
+class PasswordPresetConfig {
+  const PasswordPresetConfig({
+    required this.mode,
+    this.length = 16,
+    this.useLowercase = true,
+    this.useUppercase = true,
+    this.useDigits = true,
+    this.useSpecial = true,
+    this.excludeAmbiguous = false,
+    this.wordCount = 6,
+    this.separator = '-',
+    this.includeNumber = false,
+    this.capitalizeWords = false,
+  });
+
+  final PasswordMode mode;
+  final double length;
+  final bool useLowercase;
+  final bool useUppercase;
+  final bool useDigits;
+  final bool useSpecial;
+  final bool excludeAmbiguous;
+  final double wordCount;
+  final String separator;
+  final bool includeNumber;
+  final bool capitalizeWords;
+}
+
+PasswordPresetConfig configForPreset(PasswordPreset preset) {
+  switch (preset) {
+    case PasswordPreset.strong:
+      return const PasswordPresetConfig(
+        mode: PasswordMode.characters,
+        length: 20,
+        useSpecial: true,
+        excludeAmbiguous: false,
+      );
+    case PasswordPreset.wifi:
+      return const PasswordPresetConfig(
+        mode: PasswordMode.characters,
+        length: 16,
+        useSpecial: true,
+        excludeAmbiguous: true,
+      );
+    case PasswordPreset.memorable:
+      return const PasswordPresetConfig(
+        mode: PasswordMode.passphrase,
+        wordCount: 5,
+        separator: '-',
+        includeNumber: true,
+        capitalizeWords: true,
+      );
+  }
 }

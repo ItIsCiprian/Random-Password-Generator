@@ -52,8 +52,32 @@ void main() {
       includeNumber: true,
     );
     final parts = phrase.split('-');
-    expect(parts.length, inInclusiveRange(2, 6));
+    expect(parts.length, 6);
+    expect(parts.toSet().length, 6); // unique words
     expect(RegExp(r'[0-9]$').hasMatch(phrase), isTrue);
+  });
+
+  test('passphrase can title-case words', () {
+    final phrase = generatePassphrase(
+      wordCount: 4,
+      separator: '-',
+      includeNumber: false,
+      capitalizeWords: true,
+    );
+    for (final word in phrase.split('-')) {
+      expect(word[0], equals(word[0].toUpperCase()));
+      expect(word.substring(1), equals(word.substring(1).toLowerCase()));
+    }
+  });
+
+  test('presets return sensible configs', () {
+    final strong = configForPreset(PasswordPreset.strong);
+    expect(strong.mode, PasswordMode.characters);
+    expect(strong.length, 20);
+
+    final memorable = configForPreset(PasswordPreset.memorable);
+    expect(memorable.mode, PasswordMode.passphrase);
+    expect(memorable.capitalizeWords, isTrue);
   });
 
   test('entropy is monotonic with length and pool size', () {

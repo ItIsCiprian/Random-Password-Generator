@@ -25,6 +25,8 @@ class AppSettings extends ChangeNotifier {
   static const _prefsLockEnabled = 'lock_enabled';
   static const _prefsBiometricsEnabled = 'biometrics_enabled';
   static const _prefsAutoClearClipboard = 'auto_clear_clipboard';
+  static const _prefsSaveHistory = 'save_history';
+  static const _secureHistoryKey = 'password_history_secure';
 
   static const _lockHasPin = 'app_lock_has_pin';
   static const _lockPinSalt = 'app_lock_pin_salt';
@@ -38,7 +40,8 @@ class AppSettings extends ChangeNotifier {
   bool _useDynamicColor = true;
   bool _lockEnabled = false;
   bool _biometricsEnabled = false;
-  bool _autoClearClipboard = false;
+  bool _autoClearClipboard = true;
+  bool _saveHistory = true;
   bool _locked = false;
   bool _hasPin = false;
 
@@ -48,6 +51,7 @@ class AppSettings extends ChangeNotifier {
   bool get lockEnabled => _lockEnabled;
   bool get biometricsEnabled => _biometricsEnabled;
   bool get autoClearClipboard => _autoClearClipboard;
+  bool get saveHistory => _saveHistory;
   bool get isLocked => _locked;
   bool get hasPin => _hasPin;
   bool get lockConfigured => _hasPin || _biometricsEnabled;
@@ -61,8 +65,17 @@ class AppSettings extends ChangeNotifier {
       _useDynamicColor = prefs.getBool(_prefsUseDynamicColor) ?? true;
       _lockEnabled = prefs.getBool(_prefsLockEnabled) ?? false;
       _biometricsEnabled = prefs.getBool(_prefsBiometricsEnabled) ?? false;
-      _autoClearClipboard = prefs.getBool(_prefsAutoClearClipboard) ?? false;
+      // Default ON for new installs; respect an explicit prior choice.
+      _autoClearClipboard = prefs.getBool(_prefsAutoClearClipboard) ?? true;
+      _saveHistory = prefs.getBool(_prefsSaveHistory) ?? true;
       _hasPin = await _read(_lockHasPin) == 'true';
+      // Biometrics-only lock can strand users — force a PIN backup path.
+      if (_lockEnabled && !_hasPin) {
+        _lockEnabled = false;
+        _biometricsEnabled = false;
+        await _save(_prefsLockEnabled, false);
+        await _save(_prefsBiometricsEnabled, false);
+      }
       _locked = _lockEnabled;
       notifyListeners();
     } catch (_) {
@@ -113,6 +126,57 @@ class AppSettings extends ChangeNotifier {
     _autoClearClipboard = enabled;
     notifyListeners();
     await _save(_prefsAutoClearClipboard, enabled);
+  }
+
+  Future<void> setSaveHistory(bool enabled) async {
+    _saveHistory = enabled;
+    notifyListeners();
+    await _save(_prefsSaveHistory, enabled);
+    if (!enabled) await clearPasswordHistory();
+  }
+
+  /// Load password history from encrypted storage (migrates plaintext prefs).
+  Future<List<String>> loadPasswordHistory({int maxSize = 50}) async {
+    try {
+      final secure = await _read(_secureHistoryKey);
+      if (secure != null && secure.isNotEmpty) {
+        return (jsonDecode(secure) as List)
+            .whereType<String>()
+            .take(maxSize)
+            .toList();
+      }
+      // One-time migration from older plaintext SharedPreferences storage.
+      final prefs = await SharedPreferences.getInstance();
+      final legacy = prefs.getString('password_history');
+      if (legacy == null || legacy.isEmpty) return [];
+      final decoded = (jsonDecode(legacy) as List)
+          .whereType<String>()
+          .take(maxSize)
+          .toList();
+      await savePasswordHistory(decoded);
+      await prefs.remove('password_history');
+      return decoded;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> savePasswordHistory(List<String> history) async {
+    if (!_saveHistory) {
+      await clearPasswordHistory();
+      return;
+    }
+    await _write(_secureHistoryKey, jsonEncode(history));
+  }
+
+  Future<void> clearPasswordHistory() async {
+    try {
+      await _secureStorage.delete(key: _secureHistoryKey);
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('password_history');
+    } catch (_) {}
   }
 
   Future<void> _save(String key, Object value) async {
@@ -170,16 +234,24 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Enables app lock. A PIN must already be set (or be set in the same flow)
+  /// so biometrics failure never leaves the user with no unlock path.
   Future<void> enableLock({required bool biometrics}) async {
+    if (!_hasPin) {
+      throw StateError('A PIN is required before enabling app lock.');
+    }
     _lockEnabled = true;
-    if (biometrics) _biometricsEnabled = true;
+    _biometricsEnabled = biometrics;
     _locked = true;
     notifyListeners();
     await _save(_prefsLockEnabled, true);
-    if (biometrics) await _save(_prefsBiometricsEnabled, true);
+    await _save(_prefsBiometricsEnabled, biometrics);
   }
 
   Future<void> setBiometricsEnabled(bool enabled) async {
+    if (enabled && !_hasPin) {
+      throw StateError('Set a PIN before enabling biometrics.');
+    }
     _biometricsEnabled = enabled;
     notifyListeners();
     await _save(_prefsBiometricsEnabled, enabled);

@@ -20,8 +20,11 @@ class PasswordGeneratorHomePage extends StatefulWidget {
 
 class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
     with WidgetsBindingObserver {
+  static const String _optionsKey = 'generator_options_v1';
+  static const int _maxHistorySize = 50;
+
   // Character-mode options
-  double _passwordLength = 12;
+  double _passwordLength = 16;
   bool _useLowercase = true;
   bool _useUppercase = true;
   bool _useDigits = true;
@@ -32,16 +35,15 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
   double _wordCount = 6;
   String _separator = '-';
   bool _includeNumber = false;
+  bool _capitalizeWords = false;
 
   PasswordMode _mode = PasswordMode.characters;
 
   String _generatedPassword = '';
   List<String> _passwordHistory = [];
-  static const String _historyKey = 'password_history';
-  static const int _maxHistorySize = 50;
 
   bool _obscured = true;
-  bool _wasBackgrounded = false;
+  bool _optionsLoaded = false;
 
   Timer? _clipboardClearTimer;
   String? _lastCopied;
@@ -50,7 +52,13 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadPasswordHistory();
+    _bootstrap();
+  }
+
+  Future<void> _bootstrap() async {
+    await Future.wait([_loadOptions(), _loadPasswordHistory()]);
+    if (!mounted) return;
+    _optionsLoaded = true;
     _generate(recordHistory: false);
   }
 
@@ -65,41 +73,73 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      // Hide stale secrets and re-lock when the app leaves the foreground.
-      _wasBackgrounded = !_obscured;
-      if (_wasBackgrounded) setState(() => _obscured = true);
+      // Always hide secrets when leaving the foreground; stay obscured on resume.
+      if (!_obscured) setState(() => _obscured = true);
       if (appSettings.lockEnabled) appSettings.lock();
-    } else if (state == AppLifecycleState.resumed) {
-      if (_wasBackgrounded) {
-        _wasBackgrounded = false;
-        setState(() => _obscured = false);
-      }
     }
+  }
+
+  // ---- Persisted options --------------------------------------------------
+
+  Future<void> _loadOptions() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_optionsKey);
+      if (raw == null) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      _mode = map['mode'] == 'passphrase'
+          ? PasswordMode.passphrase
+          : PasswordMode.characters;
+      _passwordLength = (map['length'] as num?)?.toDouble() ?? 16;
+      _useLowercase = map['useLowercase'] as bool? ?? true;
+      _useUppercase = map['useUppercase'] as bool? ?? true;
+      _useDigits = map['useDigits'] as bool? ?? true;
+      _useSpecial = map['useSpecial'] as bool? ?? true;
+      _excludeAmbiguous = map['excludeAmbiguous'] as bool? ?? false;
+      _wordCount = (map['wordCount'] as num?)?.toDouble() ?? 6;
+      _separator = map['separator'] as String? ?? '-';
+      _includeNumber = map['includeNumber'] as bool? ?? false;
+      _capitalizeWords = map['capitalizeWords'] as bool? ?? false;
+    } catch (_) {}
+  }
+
+  Future<void> _saveOptions() async {
+    if (!_optionsLoaded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _optionsKey,
+        jsonEncode({
+          'mode': _mode == PasswordMode.passphrase ? 'passphrase' : 'characters',
+          'length': _passwordLength,
+          'useLowercase': _useLowercase,
+          'useUppercase': _useUppercase,
+          'useDigits': _useDigits,
+          'useSpecial': _useSpecial,
+          'excludeAmbiguous': _excludeAmbiguous,
+          'wordCount': _wordCount,
+          'separator': _separator,
+          'includeNumber': _includeNumber,
+          'capitalizeWords': _capitalizeWords,
+        }),
+      );
+    } catch (_) {}
   }
 
   // ---- History ------------------------------------------------------------
 
   Future<void> _loadPasswordHistory() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_historyKey);
-      if (raw == null) return;
-      final decoded = (jsonDecode(raw) as List)
-          .whereType<String>()
-          .take(_maxHistorySize)
-          .toList();
-      if (mounted) setState(() => _passwordHistory = decoded);
-    } catch (_) {}
+    final decoded =
+        await appSettings.loadPasswordHistory(maxSize: _maxHistorySize);
+    if (mounted) setState(() => _passwordHistory = decoded);
   }
 
   Future<void> _savePasswordHistory() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_historyKey, jsonEncode(_passwordHistory));
-    } catch (_) {}
+    await appSettings.savePasswordHistory(_passwordHistory);
   }
 
   void _addToHistory(String password) {
+    if (!appSettings.saveHistory) return;
     setState(() {
       _passwordHistory.remove(password);
       _passwordHistory.insert(0, password);
@@ -112,10 +152,28 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
 
   // ---- Generation ---------------------------------------------------------
 
+  void _applyPreset(PasswordPreset preset) {
+    final config = configForPreset(preset);
+    setState(() {
+      _mode = config.mode;
+      _passwordLength = config.length;
+      _useLowercase = config.useLowercase;
+      _useUppercase = config.useUppercase;
+      _useDigits = config.useDigits;
+      _useSpecial = config.useSpecial;
+      _excludeAmbiguous = config.excludeAmbiguous;
+      _wordCount = config.wordCount;
+      _separator = config.separator;
+      _includeNumber = config.includeNumber;
+      _capitalizeWords = config.capitalizeWords;
+    });
+    _saveOptions();
+    _generate();
+  }
+
   void _generate({bool recordHistory = true}) {
     HapticFeedback.lightImpact();
     final String newPassword;
-    final bool valid;
 
     if (_mode == PasswordMode.characters) {
       if (!_useLowercase && !_useUppercase && !_useDigits && !_useSpecial) {
@@ -124,7 +182,6 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
         });
         return;
       }
-      valid = true;
       newPassword = generateCharacters(
         length: _passwordLength.round(),
         useLowercase: _useLowercase,
@@ -134,15 +191,14 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
         excludeAmbiguous: _excludeAmbiguous,
       );
     } else {
-      valid = true;
       newPassword = generatePassphrase(
         wordCount: _wordCount.round(),
         separator: _separator,
         includeNumber: _includeNumber,
+        capitalizeWords: _capitalizeWords,
       );
     }
 
-    if (!valid) return;
     setState(() {
       _generatedPassword = newPassword;
       _obscured = true;
@@ -220,84 +276,107 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
 
     return Scaffold(
       body: SafeArea(
-        child: Stack(
-          children: [
-            SingleChildScrollView(
-              padding: const EdgeInsets.only(left: 20, right: 20, bottom: 32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 8),
-                      _buildHeader(scheme),
-                      const SizedBox(height: 16),
-                      SegmentedButton<PasswordMode>(
-                        segments: const [
-                          ButtonSegment(
-                            value: PasswordMode.characters,
-                            icon: Icon(Icons.shuffle),
-                            label: Text('Characters'),
-                          ),
-                          ButtonSegment(
-                            value: PasswordMode.passphrase,
-                            icon: Icon(Icons.abc),
-                            label: Text('Passphrase'),
-                          ),
-                        ],
-                        selected: {_mode},
-                        onSelectionChanged: (selection) {
-                          setState(() => _mode = selection.first);
-                          _generate();
-                        },
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(left: 20, right: 20, bottom: 32),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 8),
+                  _buildHeader(scheme),
+                  const SizedBox(height: 16),
+                  SegmentedButton<PasswordMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: PasswordMode.characters,
+                        icon: Icon(Icons.shuffle),
+                        label: Text('Characters'),
                       ),
-                      const SizedBox(height: 16),
-                      _buildPasswordCard(
-                        scheme,
-                        onSurface,
-                        sub,
-                        isDark,
-                        displayText,
+                      ButtonSegment(
+                        value: PasswordMode.passphrase,
+                        icon: Icon(Icons.abc),
+                        label: Text('Passphrase'),
                       ),
-                      const SizedBox(height: 16),
-                      if (_mode == PasswordMode.characters)
-                        _buildCharacterOptions(scheme, onSurface, sub, isDark)
-                      else
-                        _buildPassphraseOptions(scheme, onSurface, sub, isDark),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _generate,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Generate'),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          textStyle: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      if (appSettings.lockEnabled &&
-                          !appSettings.biometricsEnabled) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          'Tip: unlock with your PIN each time you open the app.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12, color: sub),
-                        ),
-                      ],
-                      const SizedBox(height: 24),
-                      if (_passwordHistory.isNotEmpty)
-                        _buildHistory(scheme, onSurface, sub, isDark),
                     ],
+                    selected: {_mode},
+                    onSelectionChanged: (selection) {
+                      setState(() => _mode = selection.first);
+                      _saveOptions();
+                      _generate();
+                    },
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  _buildPresets(scheme),
+                  const SizedBox(height: 16),
+                  _buildPasswordCard(
+                    scheme,
+                    onSurface,
+                    sub,
+                    isDark,
+                    displayText,
+                  ),
+                  const SizedBox(height: 16),
+                  if (_mode == PasswordMode.characters)
+                    _buildCharacterOptions(scheme, onSurface, sub, isDark)
+                  else
+                    _buildPassphraseOptions(scheme, onSurface, sub, isDark),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: _generate,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Generate'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      textStyle: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (appSettings.lockEnabled &&
+                      !appSettings.biometricsEnabled) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Tip: unlock with your PIN each time you open the app.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: sub),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  if (_passwordHistory.isNotEmpty)
+                    _buildHistory(scheme, onSurface, sub, isDark),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _buildPresets(ColorScheme scheme) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        ActionChip(
+          avatar: const Icon(Icons.shield_outlined, size: 18),
+          label: const Text('Strong'),
+          onPressed: () => _applyPreset(PasswordPreset.strong),
+        ),
+        ActionChip(
+          avatar: const Icon(Icons.wifi, size: 18),
+          label: const Text('Wi‑Fi'),
+          onPressed: () => _applyPreset(PasswordPreset.wifi),
+        ),
+        ActionChip(
+          avatar: const Icon(Icons.psychology_outlined, size: 18),
+          label: const Text('Memorable'),
+          onPressed: () => _applyPreset(PasswordPreset.memorable),
+        ),
+      ],
     );
   }
 
@@ -341,7 +420,13 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               MaterialPageRoute<void>(
                 builder: (_) => const SettingsSheet(),
               ),
-            );
+            ).then((_) {
+              if (!mounted) return;
+              if (!appSettings.saveHistory && _passwordHistory.isNotEmpty) {
+                setState(() => _passwordHistory.clear());
+              }
+              setState(() {});
+            });
           },
         ),
         IconButton(
@@ -410,11 +495,19 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               children: [
                 Text(
                   'Strength: ${strengthLabel(_currentStrength)}',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: strengthColor),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: strengthColor,
+                  ),
                 ),
                 Text(
                   '${_currentEntropy().round()} bits',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: sub),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: sub,
+                  ),
                 ),
               ],
             ),
@@ -504,6 +597,7 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               label: _passwordLength.round().toString(),
               onChanged: (value) {
                 setState(() => _passwordLength = value);
+                _saveOptions();
                 _generate(recordHistory: false);
               },
             ),
@@ -525,6 +619,7 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               value: _excludeAmbiguous,
               onChanged: (value) {
                 setState(() => _excludeAmbiguous = value);
+                _saveOptions();
                 _generate(recordHistory: false);
               },
               secondary: const Icon(Icons.backspace_outlined),
@@ -541,6 +636,7 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
       selected: selected,
       onSelected: (value) {
         setState(() => onChanged(value));
+        _saveOptions();
         _generate(recordHistory: false);
       },
     );
@@ -574,8 +670,10 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
                     style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
                 ),
-                Text('time to crack: ${crackTimeLabel(_currentEntropy())}',
-                    style: TextStyle(fontSize: 12, color: sub)),
+                Text(
+                  'time to crack: ${crackTimeLabel(_currentEntropy())}',
+                  style: TextStyle(fontSize: 12, color: sub),
+                ),
               ],
             ),
             Slider(
@@ -586,6 +684,7 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               label: _wordCount.round().toString(),
               onChanged: (value) {
                 setState(() => _wordCount = value);
+                _saveOptions();
                 _generate(recordHistory: false);
               },
             ),
@@ -603,10 +702,23 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
                     (v) {
                       _separator = sep == 'space' ? ' ' : sep;
                       setState(() {});
+                      _saveOptions();
                       _generate(recordHistory: false);
                     },
                   ),
               ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Capitalize words'),
+              subtitle: const Text('Title Case each word for site rules'),
+              value: _capitalizeWords,
+              onChanged: (value) {
+                setState(() => _capitalizeWords = value);
+                _saveOptions();
+                _generate(recordHistory: false);
+              },
+              secondary: const Icon(Icons.text_fields),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -615,6 +727,7 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
               value: _includeNumber,
               onChanged: (value) {
                 setState(() => _includeNumber = value);
+                _saveOptions();
                 _generate(recordHistory: false);
               },
               secondary: const Icon(Icons.tag),
@@ -646,9 +759,9 @@ class _PasswordGeneratorHomePageState extends State<PasswordGeneratorHomePage>
             ),
             const Spacer(),
             TextButton(
-              onPressed: () {
+              onPressed: () async {
                 setState(() => _passwordHistory.clear());
-                _savePasswordHistory();
+                await appSettings.clearPasswordHistory();
               },
               child: const Text('Clear'),
             ),

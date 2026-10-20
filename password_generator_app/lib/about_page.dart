@@ -104,7 +104,7 @@ class LicensePage extends StatelessWidget {
   const LicensePage({super.key});
 
   Future<String> _loadLicense() async {
-    return rootBundle.loadString('LICENSE');
+    return rootBundle.loadString('assets/LICENSE');
   }
 
   @override

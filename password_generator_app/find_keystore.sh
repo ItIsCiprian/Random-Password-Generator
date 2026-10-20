@@ -101,4 +101,3 @@ echo ""
 echo "3. To manually check a keystore:"
 echo "   keytool -list -v -keystore /path/to/keystore.jks -alias your_alias"
 echo ""
-

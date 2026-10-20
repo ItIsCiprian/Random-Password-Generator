@@ -46,30 +46,31 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   Future<void> _toggleLock(bool value) async {
     if (value) {
-      // Enabling lock: require a PIN and/or biometrics. We enable the lock
-      // only once a usable method exists (PIN set or biometrics confirmed),
-      // otherwise the user would be locked out.
+      // Always require a PIN first so biometrics failure never locks the user out.
+      final pin = await _showPinDialog(
+        title: 'Set a PIN',
+        confirmTitle: 'Confirm PIN',
+      );
+      if (pin == null) return;
+
       bool useBio = false;
       if (_bioAvailable) {
         final choice = await _confirmBiometrics();
         if (choice == null) return; // cancelled
-        if (choice) useBio = true;
+        useBio = choice;
       }
 
-      String? pin;
-      if (!useBio) {
-        pin = await _showPinDialog(
-          title: 'Set a PIN',
-          confirmTitle: 'Confirm PIN',
-        );
-        if (pin == null) return; // cancelled — lock not enabled
-      }
-
+      await appSettings.setPin(pin);
       await appSettings.enableLock(biometrics: useBio);
-      if (pin != null) await appSettings.setPin(pin);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('App lock enabled.')),
+          SnackBar(
+            content: Text(
+              useBio
+                  ? 'App lock enabled with PIN + biometrics.'
+                  : 'App lock enabled with PIN.',
+            ),
+          ),
         );
       }
     } else {
@@ -105,16 +106,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
       builder: (_) => AlertDialog(
         title: const Text('Use biometric unlock?'),
         content: const Text(
-          'Allow unlocking Cipher Generator with your fingerprint or Face ID.',
+          'Allow unlocking with fingerprint or Face ID. Your PIN remains as a backup.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('No, use PIN'),
+            child: const Text('PIN only'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Enable'),
+            child: const Text('Enable biometrics'),
           ),
         ],
       ),
@@ -129,6 +130,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     final controller = TextEditingController();
     final confirm = TextEditingController();
     String? error;
+    final digitsOnly = FilteringTextInputFormatter.digitsOnly;
 
     return showDialog<String>(
       context: context,
@@ -145,6 +147,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   keyboardType: TextInputType.number,
                   obscureText: true,
                   maxLength: 6,
+                  inputFormatters: [digitsOnly],
                   decoration: const InputDecoration(
                     labelText: 'PIN (6 digits)',
                     counterText: '',
@@ -156,6 +159,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   keyboardType: TextInputType.number,
                   obscureText: true,
                   maxLength: 6,
+                  inputFormatters: [digitsOnly],
                   decoration: const InputDecoration(
                     labelText: 'Repeat PIN',
                     counterText: '',
@@ -179,7 +183,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
               FilledButton(
                 onPressed: () async {
                   final pin = controller.text;
-                  if (pin.length != 6) {
+                  if (pin.length != 6 || !RegExp(r'^\d{6}$').hasMatch(pin)) {
                     setDialogState(() => error = 'PIN must be exactly 6 digits.');
                     return;
                   }
@@ -231,6 +235,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
               const SizedBox(height: 24),
               const _SectionHeader('Privacy'),
               _buildAutoClear(),
+              const SizedBox(height: 12),
+              _buildSaveHistory(),
               const SizedBox(height: 24),
               const _SectionHeader('About'),
               ListTile(
@@ -352,33 +358,43 @@ class _SettingsSheetState extends State<SettingsSheet> {
       secondary: const Icon(Icons.fingerprint),
       title: const Text('Unlock with biometrics'),
       subtitle: Text(
-        _testingBio ? 'Verifying…' : 'Use Face ID, Touch ID, or fingerprint',
+        _testingBio
+            ? 'Verifying…'
+            : appSettings.hasPin
+                ? 'Use Face ID, Touch ID, or fingerprint (PIN is backup)'
+                : 'Set a PIN first to enable biometrics',
       ),
       value: appSettings.biometricsEnabled && !_testingBio,
-      onChanged: (value) async {
-        if (value) {
-          setState(() => _testingBio = true);
-          final result = await appSettings.authenticateBiometrics(
-            reason: 'Verify your identity to enable biometric unlock',
-          );
-          if (!mounted) return;
-          setState(() => _testingBio = false);
-          if (result == AuthResult.granted) {
-            await appSettings.setBiometricsEnabled(true);
-          } else if (result == AuthResult.unavailable) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Biometrics are not available.')),
-            );
-          } else {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Biometric verification failed.')),
-            );
-          }
-        } else {
-          await appSettings.setBiometricsEnabled(false);
-        }
-        if (mounted) setState(() {});
-      },
+      onChanged: !appSettings.hasPin
+          ? null
+          : (value) async {
+              if (value) {
+                setState(() => _testingBio = true);
+                final result = await appSettings.authenticateBiometrics(
+                  reason: 'Verify your identity to enable biometric unlock',
+                );
+                if (!mounted) return;
+                setState(() => _testingBio = false);
+                if (result == AuthResult.granted) {
+                  await appSettings.setBiometricsEnabled(true);
+                } else if (result == AuthResult.unavailable) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Biometrics are not available.'),
+                    ),
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Biometric verification failed.'),
+                    ),
+                  );
+                }
+              } else {
+                await appSettings.setBiometricsEnabled(false);
+              }
+              if (mounted) setState(() {});
+            },
     );
   }
 
@@ -391,6 +407,20 @@ class _SettingsSheetState extends State<SettingsSheet> {
       onChanged: (value) {
         appSettings.setAutoClearClipboard(value);
         HapticFeedback.selectionClick();
+      },
+    );
+  }
+
+  Widget _buildSaveHistory() {
+    return SwitchListTile(
+      secondary: const Icon(Icons.history),
+      title: const Text('Save password history'),
+      subtitle: const Text('Store recent passwords encrypted on this device'),
+      value: appSettings.saveHistory,
+      onChanged: (value) async {
+        await appSettings.setSaveHistory(value);
+        HapticFeedback.selectionClick();
+        if (mounted) setState(() {});
       },
     );
   }
