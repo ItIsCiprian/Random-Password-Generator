@@ -13,7 +13,7 @@ KEY_ALIAS="upload"
 if [ -f "$KEYSTORE_PATH" ]; then
     echo "⚠️  Keystore already exists at: $KEYSTORE_PATH"
     read -p "Do you want to overwrite it? (y/n) " -n 1 -r
-    echo ""
+    echo ""#
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then
         echo "Cancelled."
         exit 0
@@ -23,7 +23,7 @@ fi
 
 echo "Step 1: Creating new keystore..."
 echo ""
-
+#
 # Get password
 read -sp "Enter a password for your keystore (remember this!): " STORE_PASSWORD
 echo ""
